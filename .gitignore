@@ -1,0 +1,6 @@
+# 로컬 전용
+.clasprc.json
+node_modules/
+.env
+*.local.*
+.clasp.json

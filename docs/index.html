@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>팀 예산관리 (가상 데이터)</title>
+  <style>
+    :root {
+      --bg: #f6f7f9; --card: #fff; --line: #e3e6ea; --text: #1f2328; --muted: #6a737d;
+      --accent: #2f6fde; --warn-bg: #fff4e5; --warn: #b54708; --over-bg: #fdecec; --over: #b42318; --ok: #067647;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "Pretendard", "Malgun Gothic", system-ui, sans-serif; background: var(--bg); color: var(--text); font-size: 14px; }
+    header { background: var(--card); border-bottom: 1px solid var(--line); padding: 14px 24px; display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+    header h1 { margin: 0; font-size: 18px; }
+    .badge { background: var(--warn-bg); color: var(--warn); border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 600; }
+    main { max-width: 1100px; margin: 0 auto; padding: 20px 24px 40px; display: grid; gap: 16px; }
+    section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+    section h2 { margin: 0 0 12px; font-size: 15px; }
+    .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+    .filters label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+    select, input, button { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+    button { cursor: pointer; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button:disabled { opacity: .5; cursor: default; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 7px 8px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+    th { font-size: 12px; color: var(--muted); font-weight: 600; background: #fafbfc; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    td.memo { white-space: normal; min-width: 180px; }
+    tr.over td { background: var(--over-bg); }
+    tr.over td.rate { color: var(--over); font-weight: 700; }
+    tr.editing td { background: #eef4ff; }
+    button.small { padding: 2px 8px; font-size: 12px; }
+    .act { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+    .act-등록 { background: #ecfdf3; color: var(--ok); }
+    .act-수정 { background: #eef4ff; color: var(--accent); }
+    .act-삭제 { background: var(--over-bg); color: var(--over); }
+    button.danger { color: var(--over); border-color: #f3c3c0; }
+    tr.total td { font-weight: 700; background: #fafbfc; }
+    .bar { display: inline-block; width: 80px; height: 6px; background: var(--line); border-radius: 3px; vertical-align: middle; margin-left: 6px; overflow: hidden; }
+    .bar > i { display: block; height: 100%; background: var(--ok); }
+    tr.over .bar > i { background: var(--over); }
+    .msg { padding: 8px 12px; border-radius: 6px; margin: 0; }
+    .msg.error { background: var(--over-bg); color: var(--over); }
+    .msg.info { color: var(--muted); }
+    .msg.warn { background: var(--warn-bg); color: var(--warn); }
+    .msg.success { background: #ecfdf3; color: var(--ok); }
+    .msg ul { margin: 4px 0 0; padding-left: 18px; }
+    .form { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; align-items: end; }
+    .form label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+    .form label.wide { grid-column: span 2; }
+    .form .actions { display: flex; gap: 8px; }
+    .form input, .form select { width: 100%; }
+    .count { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 6px; }
+    .scroll { overflow-x: auto; }
+    footer { max-width: 1100px; margin: 0 auto; padding: 0 24px 32px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>팀 예산관리</h1>
+    <span class="badge">가상 데이터 전용 · 실제 데이터 입력 금지</span>
+  </header>
+
+  <main>
+    <section>
+      <h2>조회 조건</h2>
+      <form id="filterForm" class="filters">
+        <label>부서 <select id="fDept"><option value="">전체</option></select></label>
+        <label>항목 <select id="fItem"><option value="">전체</option></select></label>
+        <label>시작일 <input type="date" id="fFrom"></label>
+        <label>종료일 <input type="date" id="fTo"></label>
+        <button type="submit" class="primary" id="btnSearch">조회</button>
+        <button type="button" id="btnReset">초기화</button>
+      </form>
+    </section>
+
+    <section>
+      <h2 id="formTitle">지출 등록</h2>
+      <form id="expenseForm" class="form" novalidate>
+        <label>일자 <input type="date" id="eDate" required></label>
+        <label>부서 <select id="eDept" required><option value="">선택</option></select></label>
+        <label>항목 <select id="eItem" required><option value="">선택</option></select></label>
+        <label>금액(원) <input type="number" id="eAmount" min="1" step="1" inputmode="numeric" required></label>
+        <label class="wide">내용 <input type="text" id="eMemo" maxlength="200"></label>
+        <label>작성자 <input type="text" id="eAuthor" maxlength="30" required></label>
+        <div class="actions">
+          <button type="submit" class="primary" id="btnSave">등록</button>
+          <button type="button" id="btnCancel" hidden>취소</button>
+        </div>
+      </form>
+    </section>
+
+    <div id="message" class="msg info" hidden></div>
+
+    <section>
+      <h2>항목별 예산 대비 집행률</h2>
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr><th>항목</th><th class="num">연간예산</th><th class="num">집행액</th><th class="num">잔액</th><th class="num">집행률</th></tr>
+          </thead>
+          <tbody id="summaryBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section>
+      <h2>지출 목록<span class="count" id="expenseCount"></span></h2>
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr><th>ID</th><th>일자</th><th>부서</th><th>항목</th><th class="num">금액</th><th>내용</th><th>작성자</th><th>수정일시</th><th></th></tr>
+          </thead>
+          <tbody id="expenseBody"></tbody>
+        </table>
+      </div>
+    </section>
+    <section id="historySection">
+      <h2>변경이력<span class="count" id="historyCount"></span></h2>
+      <form id="historyForm" class="filters" style="margin-bottom:10px">
+        <label>대상 ID <input type="text" id="historyId" placeholder="예: E0005" size="10"></label>
+        <button type="submit">이력 보기</button>
+        <button type="button" id="btnHistoryAll">최근 전체</button>
+      </form>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>일시</th><th>작업</th><th>대상 ID</th><th>내용</th></tr></thead>
+          <tbody id="historyBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    보안 안내: 로그인이 없어 웹앱 주소를 아는 누구나 데이터를 읽고 쓸 수 있습니다. 그래서 가상 데이터만 씁니다.
+    작성자 칸은 신원 확인이 아니며, 페이지에 넣는 비밀번호는 브라우저에서 보이므로 보안 수단이 아닙니다.
+    집행률은 기간 내 집행액 ÷ 연간예산입니다.
+  </footer>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
