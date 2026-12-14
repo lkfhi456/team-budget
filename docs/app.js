@@ -43,7 +43,11 @@
           backToLogin(res.error);
           throw new Error(res.error);
         }
-        if (!res.ok) throw new Error(res.error || '알 수 없는 오류');
+        if (!res.ok) {
+          var err = new Error(res.error || '알 수 없는 오류');
+          err.code = res.code;
+          throw err;
+        }
         return res;
       });
   }
@@ -328,6 +332,35 @@
     $('lName').focus();
   }
 
+  // ===== 벌칙: 비밀번호가 틀리면 블록 게임 5분 버티기 =====
+  // 서버도 틀린 이름을 5분 동안 거부하므로, 화면을 건너뛰어도 그 사이엔 로그인할 수 없다.
+  var PENALTY_KEY = 'teamBudget.penalty';
+  var game = null;
+
+  function startPenalty(reason) {
+    localStorage.setItem(PENALTY_KEY, '1');  // 새로고침하면 처음부터
+    if (document.activeElement) document.activeElement.blur();
+    $('appView').hidden = true;
+    $('userBox').hidden = true;
+    $('loginView').hidden = false;
+    document.querySelector('#loginView > section').hidden = true;
+    $('penaltyView').hidden = false;
+    $('penaltyReason').textContent = reason + ' 블록이 꼭대기에 닿지 않게 5분을 버티면 다시 로그인할 수 있습니다. ' +
+      '블록이 꼭대기에 닿거나 새로고침하면 처음부터 다시 시작합니다.';
+    if (game) game.stop();
+    game = window.PenaltyGame.create({
+      board: $('gameBoard'), next: $('gameNext'), timer: $('gameTimer'), progress: $('gameProgress'),
+      stats: $('gameStats'), message: $('gameMessage'), durationMs: 5 * 60 * 1000,
+      onSurvive: function (r) {
+        localStorage.removeItem(PENALTY_KEY);
+        $('penaltyView').hidden = true;
+        document.querySelector('#loginView > section').hidden = false;
+        showLogin('5분을 버텼습니다! (지운 줄 ' + r.lines + ', 실패 ' + r.deaths + '회) 다시 로그인하세요.', 'success');
+      }
+    });
+    game.start();
+  }
+
   function login(e) {
     e.preventDefault();
     var name = $('lName').value.trim();
@@ -343,7 +376,8 @@
       })
       .catch(function (err) {
         $('lPassword').value = '';
-        showLogin(err.message);
+        if (err.code === 'BAD_LOGIN' || err.code === 'PENALTY') startPenalty(err.message);
+        else showLogin(err.message);
       })
       .then(function () { $('btnLogin').disabled = false; });
   }
@@ -378,6 +412,10 @@
     localStorage.removeItem('teamBudget.author'); // 로그인 전 버전이 남긴 값 정리
     $('loginForm').addEventListener('submit', login);
     $('btnLogout').addEventListener('click', logout);
+    document.querySelector('.pad').addEventListener('click', function (e) {
+      var a = e.target.getAttribute && e.target.getAttribute('data-act');
+      if (a && game) game.act(a);
+    });
     $('filterForm').addEventListener('submit', function (e) { e.preventDefault(); refresh(); });
     $('expenseForm').addEventListener('submit', save);
     $('btnCancel').addEventListener('click', function () { endEdit(); showMessage(''); });
@@ -407,6 +445,7 @@
     var notice = sessionStorage.getItem(NOTICE_KEY);
     sessionStorage.removeItem(NOTICE_KEY);
     if (getSession()) startApp();   // 토큰이 만료됐으면 첫 요청에서 AUTH 로 로그인 화면으로 돌아온다
+    else if (localStorage.getItem(PENALTY_KEY)) startPenalty('벌칙 중에 새로고침했습니다.');
     else showLogin(notice, notice === '로그아웃했습니다.' ? 'info' : 'error');
   }
 

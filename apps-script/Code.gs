@@ -19,6 +19,15 @@ var USER_STOPPED = '중지';
 var SESSION_TTL_SEC = 6 * 60 * 60;   // 세션 6시간 (CacheService 최대치)
 var FAIL_LIMIT = 5;                  // 연속 실패 허용 횟수
 var FAIL_LOCK_SEC = 15 * 60;         // 초과 시 잠금 15분
+var PENALTY_SEC = 5 * 60;            // 비밀번호가 틀리면 그 이름은 5분 동안 로그인 불가 (화면에서는 블록 게임 벌칙)
+
+/** code 를 붙인 오류 (화면이 code 로 벌칙 화면을 띄운다) */
+function codedError_(message, code, retryAfter) {
+  var e = new Error(message);
+  e.code = code;
+  if (retryAfter) e.retryAfter = retryAfter;
+  return e;
+}
 
 var STATUS = { ACTIVE: '정상', DELETED: '삭제' };
 var TZ = 'Asia/Seoul';
@@ -90,7 +99,10 @@ function doPost(e) {
     if (result.warnings && result.warnings.length) res.warnings = result.warnings;
     return json_(res);
   } catch (err) {
-    return json_({ ok: false, error: err.message || String(err) });
+    var out = { ok: false, error: err.message || String(err) };
+    if (err.code) out.code = err.code;               // BAD_LOGIN, PENALTY, LOCKED
+    if (err.retryAfter) out.retryAfter = err.retryAfter;
+    return json_(out);
   }
 }
 
@@ -480,7 +492,15 @@ function login_(p) {
   var cache = CacheService.getScriptCache();
   var key = failKey_(name);
   var fails = Number(cache.get(key)) || 0;
-  if (fails >= FAIL_LIMIT) throw new Error('로그인 실패가 ' + FAIL_LIMIT + '회를 넘어 잠겼습니다. 15분 뒤 다시 시도하세요.');
+  if (fails >= FAIL_LIMIT) throw codedError_('로그인 실패가 ' + FAIL_LIMIT + '회를 넘어 잠겼습니다. 15분 뒤 다시 시도하세요.', 'LOCKED');
+
+  // 벌칙 시간 중에는 비밀번호가 맞아도 거부 (서버에서 막으므로 화면을 건너뛰어도 소용없음)
+  var penaltyKey = 'penalty:' + key.slice(5);
+  var until = Number(cache.get(penaltyKey)) || 0;
+  if (until > Date.now()) {
+    var sec = Math.ceil((until - Date.now()) / 1000);
+    throw codedError_('벌칙 시간이 ' + Math.floor(sec / 60) + '분 ' + (sec % 60) + '초 남았습니다. 블록을 더 버티세요.', 'PENALTY', sec);
+  }
 
   ensureUsersSheet_();
   var user = readUsers_().filter(function (u) { return u.name === name; })[0];
@@ -489,8 +509,9 @@ function login_(p) {
     // 없는 이름도 같은 방식으로 세고 같은 문구를 준다 (어떤 이름이 있는지 알려주지 않음)
     cache.put(key, String(fails + 1), FAIL_LOCK_SEC);
     var left = FAIL_LIMIT - fails - 1;
-    throw new Error('이름 또는 비밀번호가 맞지 않습니다.' +
-      (left > 0 ? ' (남은 시도 ' + left + '회)' : ' 15분 동안 로그인할 수 없습니다.'));
+    if (left <= 0) throw codedError_('이름 또는 비밀번호가 맞지 않습니다. 15분 동안 로그인할 수 없습니다.', 'LOCKED');
+    cache.put(penaltyKey, String(Date.now() + PENALTY_SEC * 1000), PENALTY_SEC);
+    throw codedError_('이름 또는 비밀번호가 맞지 않습니다. (남은 시도 ' + left + '회)', 'BAD_LOGIN', PENALTY_SEC);
   }
   cache.remove(key);
 

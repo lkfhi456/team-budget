@@ -38,7 +38,19 @@
     .act-수정 { background: #eef4ff; color: var(--accent); }
     .act-삭제 { background: var(--over-bg); color: var(--over); }
     .userbox { margin-left: auto; font-size: 13px; }
-    .login { max-width: 380px; margin: 60px auto; padding: 0 24px; display: block; }
+    .login { max-width: 460px; margin: 60px auto; padding: 0 24px; display: block; }
+    .game { display: flex; gap: 16px; align-items: flex-start; }
+    #gameBoard { border-radius: 6px; display: block; }
+    .game-side { display: grid; gap: 8px; min-width: 120px; }
+    .game-timer { font-size: 32px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .gbar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+    .gbar > i { display: block; height: 100%; width: 0; background: var(--ok); }
+    .game-label { font-size: 12px; color: var(--muted); }
+    #gameNext { border-radius: 6px; }
+    .game-keys { font-size: 12px; color: var(--muted); line-height: 1.7; }
+    .pad { display: flex; gap: 8px; margin-top: 12px; }
+    .pad button { flex: 1; font-size: 18px; padding: 8px 0; }
+    #gameMessage { margin-top: 12px; }
     .login-form { display: grid; gap: 12px; }
     .login-form label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
     .login-form input { width: 100%; }
@@ -82,6 +94,30 @@
         <button type="submit" class="primary" id="btnLogin">로그인</button>
       </form>
       <div id="loginMessage" class="msg error" hidden></div>
+    </section>
+
+    <section id="penaltyView" hidden>
+      <h2>벌칙: 블록 5분 버티기</h2>
+      <p class="hint" id="penaltyReason"></p>
+      <div class="game">
+        <canvas id="gameBoard" width="240" height="480" aria-label="블록 게임판"></canvas>
+        <div class="game-side">
+          <div class="game-timer" id="gameTimer">5:00</div>
+          <div class="gbar"><i id="gameProgress"></i></div>
+          <div class="game-label">다음 블록</div>
+          <canvas id="gameNext" width="96" height="96"></canvas>
+          <div class="game-label" id="gameStats">지운 줄 0 · 실패 0회</div>
+          <div class="game-keys">← → 이동<br>↑ 또는 X 회전<br>↓ 한 칸 내리기<br>스페이스 바로 내리기</div>
+        </div>
+      </div>
+      <div class="pad">
+        <button type="button" data-act="left">◀</button>
+        <button type="button" data-act="rotate">⟳</button>
+        <button type="button" data-act="right">▶</button>
+        <button type="button" data-act="down">▼</button>
+        <button type="button" data-act="drop">⤓</button>
+      </div>
+      <div id="gameMessage" class="msg" hidden></div>
     </section>
   </main>
 
@@ -161,6 +197,7 @@
   </footer>
 
   <script src="config.js"></script>
+  <script src="game.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
