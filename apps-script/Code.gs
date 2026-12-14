@@ -10,7 +10,7 @@ var HEADERS = {
   BUDGET: ['부서', '항목', '연간예산'],
   EXPENSE: ['ID', '일자', '부서', '항목', '금액', '내용', '작성자', '상태', '수정일시'],
   HISTORY: ['일시', '작업', '대상ID', '이전값', '새값', '작업자'],
-  USERS: ['이름', '솔트', '비밀번호해시', '상태', '생성일시']
+  USERS: ['이름', '비밀번호', '상태', '생성일시']
 };
 
 // 로그인
@@ -388,12 +388,9 @@ function listHistory_(p) {
 }
 
 // ===== 10단계: 로그인 =====
-// 비밀번호 원문은 어디에도 저장하지 않는다. 시트에는 솔트 + SHA-256 해시만 둔다.
-
-function hashPassword_(salt, password) {
-  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, salt + ':' + password, Utilities.Charset.UTF_8);
-  return bytes.map(function (b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }).join('');
-}
+// 사용자 결정(2026-12-14): 비밀번호를 사용자 시트에 그대로 표시한다.
+// 시트의 '비밀번호' 칸이 곧 로그인 비밀번호다. 시트에서 직접 고치거나 행을 추가하면 바로 적용된다.
+// 그래서 시트를 볼 수 있는 사람은 모든 비밀번호를 볼 수 있다 (prd.md 7절).
 
 /** 길이가 같은 문자열을 끝까지 비교 (비교 시간으로 정답을 추측하지 못하게) */
 function safeEqual_(a, b) {
@@ -417,45 +414,56 @@ function randomPassword_(len) {
   return out;
 }
 
-function newSalt_() {
-  return Utilities.getUuid().replace(/-/g, '');
-}
-
 /** 사용자 시트 (없으면 null) */
 function usersSheet_() {
   return ss_().getSheetByName(SHEET.USERS);
 }
 
+/** 상태 칸이 비어 있으면 '사용'으로 본다 (시트에 행만 추가해도 되게) */
 function readUsers_() {
   var sh = usersSheet_();
   if (!sh) return [];
   return sh.getDataRange().getValues().slice(1)
     .map(function (r, i) {
-      return { row: i + 2, name: String(r[0]).trim(), salt: String(r[1]), hash: String(r[2]), status: String(r[3]) };
+      var status = String(r[2]).trim();
+      return { row: i + 2, name: String(r[0]).trim(), password: str_(r[1]), status: status || USER_ACTIVE };
     })
     .filter(function (u) { return u.name; });
 }
 
 /**
  * 사용자 시트가 없으면 만든다.
- * 사용자가 한 명도 없고 SEED_USERS(배포 때만 잠시 넣는 파일, git 에 올리지 않음)가 있으면 그 해시로 채운다.
+ * 예전 형식(솔트·비밀번호해시)이면 SEED_PASSWORDS(배포 때만 잠시 넣는 파일, git 제외)로
+ * 해시가 맞는지 확인한 뒤 비밀번호를 그대로 적는 새 형식으로 바꾼다.
  */
 function ensureUsersSheet_() {
   var sh = usersSheet_();
-  if (sh && sh.getLastRow() > 1) return;
+  if (sh && sh.getRange(1, 2).getValue() === '비밀번호') return;
   withLock_(function () {
     var ss = ss_();
     var sheet = ss.getSheetByName(SHEET.USERS);
     if (!sheet) {
       sheet = ss.insertSheet(SHEET.USERS);
-      sheet.getRange('A:E').setNumberFormat('@');
+      sheet.getRange('A:D').setNumberFormat('@');
       writeHeader_(sheet, HEADERS.USERS);
+      return;
     }
-    if (sheet.getLastRow() > 1) return;
-    if (typeof SEED_USERS === 'undefined' || !SEED_USERS.length) return;
-    var stamp = now_();
-    var rows = SEED_USERS.map(function (u) { return [u[0], u[1], u[2], USER_ACTIVE, stamp]; });
-    sheet.getRange(2, 1, rows.length, HEADERS.USERS.length).setValues(rows);
+    if (sheet.getRange(1, 2).getValue() !== '솔트') return;
+    if (typeof SEED_PASSWORDS === 'undefined') return;
+    var old = sheet.getDataRange().getValues().slice(1).filter(function (r) { return r[0] !== ''; });
+    var rows = old.map(function (r) {
+      var name = String(r[0]).trim();
+      var pw = SEED_PASSWORDS[name];
+      var hash = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(r[1]) + ':' + pw, Utilities.Charset.UTF_8)
+        .map(function (b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }).join('');
+      if (!pw || hash !== String(r[2])) throw new Error('비밀번호 변환 실패: ' + name);
+      return [name, pw, String(r[3]) || USER_ACTIVE, str_(r[4], 'yyyy-MM-dd HH:mm:ss')];
+    });
+    sheet.clear();
+    sheet.getRange('A:E').setNumberFormat('@');
+    writeHeader_(sheet, HEADERS.USERS);
+    if (rows.length) sheet.getRange(2, 1, rows.length, HEADERS.USERS.length).setValues(rows);
+    sheet.autoResizeColumns(1, HEADERS.USERS.length);
   });
 }
 
@@ -476,7 +484,7 @@ function login_(p) {
 
   ensureUsersSheet_();
   var user = readUsers_().filter(function (u) { return u.name === name; })[0];
-  var ok = !!user && user.status === USER_ACTIVE && safeEqual_(hashPassword_(user.salt, password), user.hash);
+  var ok = !!user && user.status === USER_ACTIVE && user.password !== '' && safeEqual_(password, user.password);
   if (!ok) {
     // 없는 이름도 같은 방식으로 세고 같은 문구를 준다 (어떤 이름이 있는지 알려주지 않음)
     cache.put(key, String(fails + 1), FAIL_LOCK_SEC);
@@ -528,7 +536,7 @@ function promptName_(title) {
 
 function showPassword_(name, password) {
   SpreadsheetApp.getUi().alert('비밀번호 발급',
-    name + ' 님의 비밀번호: ' + password + '\n\n이 창을 닫으면 다시 볼 수 없습니다. 지금 복사해 전달하세요.',
+    name + ' 님의 비밀번호: ' + password + '\n\n사용자 시트의 비밀번호 칸에도 적혀 있습니다.',
     SpreadsheetApp.getUi().ButtonSet.OK);
 }
 
@@ -539,8 +547,9 @@ function menuAddUser() {
   var password = randomPassword_(12);
   var added = withLock_(function () {
     if (readUsers_().some(function (u) { return u.name === name; })) return false;
-    var salt = newSalt_();
-    usersSheet_().appendRow([safeText_(name), salt, hashPassword_(salt, password), USER_ACTIVE, now_()]);
+    var sh = usersSheet_();
+    sh.getRange(sh.getLastRow() + 1, 1, 1, HEADERS.USERS.length).setNumberFormat('@')
+      .setValues([[safeText_(name), password, USER_ACTIVE, now_()]]);
     return true;
   });
   if (!added) { SpreadsheetApp.getUi().alert('이미 있는 이름입니다: ' + name); return; }
@@ -554,8 +563,7 @@ function menuResetPassword() {
   var done = withLock_(function () {
     var u = readUsers_().filter(function (x) { return x.name === name; })[0];
     if (!u) return false;
-    var salt = newSalt_();
-    usersSheet_().getRange(u.row, 2, 1, 2).setValues([[salt, hashPassword_(salt, password)]]);
+    usersSheet_().getRange(u.row, 2).setNumberFormat('@').setValue(password);
     return true;
   });
   if (!done) { SpreadsheetApp.getUi().alert('없는 이름입니다: ' + name); return; }
@@ -570,7 +578,7 @@ function menuToggleUser() {
     var u = readUsers_().filter(function (x) { return x.name === name; })[0];
     if (!u) return null;
     var next = u.status === USER_ACTIVE ? USER_STOPPED : USER_ACTIVE;
-    usersSheet_().getRange(u.row, 4).setValue(next);
+    usersSheet_().getRange(u.row, 3).setValue(next);
     return next;
   });
   SpreadsheetApp.getUi().alert(status ? name + ' 님: ' + status + ' (중지하면 로그인 중인 세션도 바로 막힙니다)' : '없는 이름입니다: ' + name);
