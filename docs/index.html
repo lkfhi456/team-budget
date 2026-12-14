@@ -10,6 +10,7 @@
       --accent: #2f6fde; --warn-bg: #fff4e5; --warn: #b54708; --over-bg: #fdecec; --over: #b42318; --ok: #067647;
     }
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     body { margin: 0; font-family: "Pretendard", "Malgun Gothic", system-ui, sans-serif; background: var(--bg); color: var(--text); font-size: 14px; }
     header { background: var(--card); border-bottom: 1px solid var(--line); padding: 14px 24px; display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
     header h1 { margin: 0; font-size: 18px; }
@@ -36,6 +37,13 @@
     .act-등록 { background: #ecfdf3; color: var(--ok); }
     .act-수정 { background: #eef4ff; color: var(--accent); }
     .act-삭제 { background: var(--over-bg); color: var(--over); }
+    .userbox { margin-left: auto; font-size: 13px; }
+    .login { max-width: 380px; margin: 60px auto; padding: 0 24px; display: block; }
+    .login-form { display: grid; gap: 12px; }
+    .login-form label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+    .login-form input { width: 100%; }
+    .hint { color: var(--muted); font-size: 12px; margin: -4px 0 14px; }
+    #loginMessage { margin-top: 12px; }
     button.danger { color: var(--over); border-color: #f3c3c0; }
     tr.total td { font-weight: 700; background: #fafbfc; }
     .bar { display: inline-block; width: 80px; height: 6px; background: var(--line); border-radius: 3px; vertical-align: middle; margin-left: 6px; overflow: hidden; }
@@ -61,9 +69,23 @@
   <header>
     <h1>팀 예산관리</h1>
     <span class="badge">가상 데이터 전용 · 실제 데이터 입력 금지</span>
+    <span id="userBox" class="userbox" hidden><b id="userName"></b> 님 <button type="button" class="small" id="btnLogout">로그아웃</button></span>
   </header>
 
-  <main>
+  <main id="loginView" class="login" hidden>
+    <section>
+      <h2>로그인</h2>
+      <p class="hint">등록된 사용자만 볼 수 있습니다. 이름과 비밀번호는 관리자에게 받으세요.</p>
+      <form id="loginForm" class="login-form">
+        <label>이름 <input type="text" id="lName" autocomplete="username" maxlength="30" required></label>
+        <label>비밀번호 <input type="password" id="lPassword" autocomplete="current-password" maxlength="100" required></label>
+        <button type="submit" class="primary" id="btnLogin">로그인</button>
+      </form>
+      <div id="loginMessage" class="msg error" hidden></div>
+    </section>
+  </main>
+
+  <main id="appView" hidden>
     <section>
       <h2>조회 조건</h2>
       <form id="filterForm" class="filters">
@@ -84,7 +106,6 @@
         <label>항목 <select id="eItem" required><option value="">선택</option></select></label>
         <label>금액(원) <input type="number" id="eAmount" min="1" step="1" inputmode="numeric" required></label>
         <label class="wide">내용 <input type="text" id="eMemo" maxlength="200"></label>
-        <label>작성자 <input type="text" id="eAuthor" maxlength="30" required></label>
         <div class="actions">
           <button type="submit" class="primary" id="btnSave">등록</button>
           <button type="button" id="btnCancel" hidden>취소</button>
@@ -126,7 +147,7 @@
       </form>
       <div class="scroll">
         <table>
-          <thead><tr><th>일시</th><th>작업</th><th>대상 ID</th><th>내용</th></tr></thead>
+          <thead><tr><th>일시</th><th>작업</th><th>대상 ID</th><th>작업자</th><th>내용</th></tr></thead>
           <tbody id="historyBody"></tbody>
         </table>
       </div>
@@ -134,9 +155,9 @@
   </main>
 
   <footer>
-    보안 안내: 로그인이 없어 웹앱 주소를 아는 누구나 데이터를 읽고 쓸 수 있습니다. 그래서 가상 데이터만 씁니다.
-    작성자 칸은 신원 확인이 아니며, 페이지에 넣는 비밀번호는 브라우저에서 보이므로 보안 수단이 아닙니다.
-    집행률은 기간 내 집행액 ÷ 연간예산입니다.
+    보안 안내: 데이터 요청은 서버(Apps Script)가 로그인 토큰을 검사하므로, 등록된 이름·비밀번호 없이는 읽거나 쓸 수 없습니다.
+    다만 로그인한 사용자는 모든 부서의 데이터를 읽고 쓸 수 있고, 시트 소유자는 시트를 직접 볼 수 있습니다. 가상 데이터만 씁니다.
+    작성자는 로그인한 이름으로 자동 기록됩니다. 집행률은 기간 내 집행액 ÷ 연간예산입니다.
   </footer>
 
   <script src="config.js"></script>

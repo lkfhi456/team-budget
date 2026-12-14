@@ -4,13 +4,21 @@
  */
 
 // ===== 상수 =====
-var SHEET = { BUDGET: '예산', EXPENSE: '지출', HISTORY: '변경이력' };
+var SHEET = { BUDGET: '예산', EXPENSE: '지출', HISTORY: '변경이력', USERS: '사용자' };
 
 var HEADERS = {
   BUDGET: ['부서', '항목', '연간예산'],
   EXPENSE: ['ID', '일자', '부서', '항목', '금액', '내용', '작성자', '상태', '수정일시'],
-  HISTORY: ['일시', '작업', '대상ID', '이전값', '새값']
+  HISTORY: ['일시', '작업', '대상ID', '이전값', '새값', '작업자'],
+  USERS: ['이름', '솔트', '비밀번호해시', '상태', '생성일시']
 };
+
+// 로그인
+var USER_ACTIVE = '사용';
+var USER_STOPPED = '중지';
+var SESSION_TTL_SEC = 6 * 60 * 60;   // 세션 6시간 (CacheService 최대치)
+var FAIL_LIMIT = 5;                  // 연속 실패 허용 횟수
+var FAIL_LOCK_SEC = 15 * 60;         // 초과 시 잠금 15분
 
 var STATUS = { ACTIVE: '정상', DELETED: '삭제' };
 var TZ = 'Asia/Seoul';
@@ -37,13 +45,21 @@ function str_(v, pattern) {
 
 // ===== 2단계: 웹앱 진입점 =====
 
+// 로그인 없이 부를 수 있는 action
+var PUBLIC_ACTIONS = {
+  login: function (p) { return login_(p); }
+};
+
+// 유효한 세션 토큰이 있어야 부를 수 있는 action. ctx = { user, token }
 var ACTIONS = {
+  me: function (p, ctx) { return { data: { name: ctx.user } }; },
+  logout: function (p, ctx) { return logout_(ctx); },
   getMeta: function () { return getMeta_(); },
   listExpenses: function (p) { return listExpenses_(p); },
   getSummary: function (p) { return getSummary_(p); },
-  createExpense: function (p) { return createExpense_(p); },
-  updateExpense: function (p) { return updateExpense_(p); },
-  deleteExpense: function (p) { return deleteExpense_(p); },
+  createExpense: function (p, ctx) { return createExpense_(p, ctx); },
+  updateExpense: function (p, ctx) { return updateExpense_(p, ctx); },
+  deleteExpense: function (p, ctx) { return deleteExpense_(p, ctx); },
   listHistory: function (p) { return listHistory_(p); }
 };
 
@@ -54,14 +70,22 @@ function doGet() {
 
 /**
  * 화면은 POST + Content-Type: text/plain 으로 JSON 문자열을 보낸다.
- * 본문: { action: '...', payload: {...} }
+ * 본문: { action: '...', token: '...', payload: {...} }
+ * login 을 뺀 모든 요청은 서버가 토큰을 검사한다. 토큰이 없거나 틀리면 code: 'AUTH' 로 거부.
  */
 function doPost(e) {
   try {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-    var handler = ACTIONS[body.action];
-    if (!handler) return json_({ ok: false, error: '알 수 없는 요청입니다: ' + body.action });
-    var result = handler(body.payload || {});
+    var payload = body.payload || {};
+    var result;
+    if (PUBLIC_ACTIONS.hasOwnProperty(body.action)) {
+      result = PUBLIC_ACTIONS[body.action](payload);
+    } else {
+      var user = sessionUser_(body.token);
+      if (!user) return json_({ ok: false, code: 'AUTH', error: '로그인이 필요합니다. 다시 로그인하세요.' });
+      if (!ACTIONS.hasOwnProperty(body.action)) return json_({ ok: false, error: '알 수 없는 요청입니다: ' + body.action });
+      result = ACTIONS[body.action](payload, { user: user, token: body.token });
+    }
     var res = { ok: true, data: result.data };
     if (result.warnings && result.warnings.length) res.warnings = result.warnings;
     return json_(res);
@@ -198,21 +222,18 @@ function validate_(p) {
   var dept = String(p.dept || '').trim();
   var item = String(p.item || '').trim();
   var memo = String(p.memo || '').trim();
-  var author = String(p.author || '').trim();
   var amount = Number(p.amount);
 
   if (!isValidDate_(date)) errors.push('일자는 yyyy-MM-dd 형식의 올바른 날짜여야 합니다.');
   if (!Number.isInteger(amount) || amount <= 0) errors.push('금액은 0보다 큰 정수여야 합니다.');
   else if (amount > 1000000000) errors.push('금액이 너무 큽니다 (10억 원 이하).');
-  if (!author) errors.push('작성자를 입력하세요.');
-  if (author.length > 30) errors.push('작성자는 30자 이하로 입력하세요.');
   if (memo.length > 200) errors.push('내용은 200자 이하로 입력하세요.');
 
   var registered = readBudgets_().some(function (b) { return b.dept === dept && b.item === item; });
   if (!registered) errors.push('등록되지 않은 부서·항목입니다: ' + dept + ' / ' + item);
 
   if (errors.length) throw new Error(errors.join(' '));
-  return { date: date, dept: dept, item: item, amount: amount, memo: memo, author: author };
+  return { date: date, dept: dept, item: item, amount: amount, memo: memo };
 }
 
 function nextId_() {
@@ -237,10 +258,14 @@ function toHistoryJson_(x) {
   });
 }
 
-function appendHistory_(action, id, before, after) {
+function appendHistory_(action, id, before, after, user) {
   var sheet = ss_().getSheetByName(SHEET.HISTORY);
+  // 로그인 추가 전에 만든 시트에는 '작업자' 머리글이 없다
+  if (sheet.getRange(1, HEADERS.HISTORY.length).getValue() !== '작업자') {
+    sheet.getRange(1, 1, 1, HEADERS.HISTORY.length).setValues([HEADERS.HISTORY]).setFontWeight('bold');
+  }
   sheet.getRange(sheet.getLastRow() + 1, 1, 1, HEADERS.HISTORY.length)
-    .setValues([[now_(), action, id, toHistoryJson_(before), toHistoryJson_(after)]]);
+    .setValues([[now_(), action, id, toHistoryJson_(before), toHistoryJson_(after), safeText_(user || '')]]);
 }
 
 function fmtWon_(n) {
@@ -264,16 +289,16 @@ function checkOverBudget_(dept, item, date) {
 
 // ===== 4단계: 등록 =====
 
-function createExpense_(p) {
+function createExpense_(p, ctx) {
   var v = validate_(p);
   var saved = withLock_(function () {
     var x = {
       id: nextId_(), date: v.date, dept: v.dept, item: v.item, amount: v.amount,
-      memo: v.memo, author: v.author, status: STATUS.ACTIVE, updatedAt: now_()
+      memo: v.memo, author: ctx.user, status: STATUS.ACTIVE, updatedAt: now_()
     };
     var sheet = ss_().getSheetByName(SHEET.EXPENSE);
     sheet.getRange(sheet.getLastRow() + 1, 1, 1, HEADERS.EXPENSE.length).setValues([toRow_(x)]);
-    appendHistory_('등록', x.id, null, x);
+    appendHistory_('등록', x.id, null, x, ctx.user);
     return x;
   });
   return { data: saved, warnings: checkOverBudget_(saved.dept, saved.item, saved.date) };
@@ -290,24 +315,24 @@ function findExpense_(id) {
   return found;
 }
 
-function updateExpense_(p) {
+function updateExpense_(p, ctx) {
   var v = validate_(p);
   var saved = withLock_(function () {
     var before = findExpense_(p.id);
     if (before.status === STATUS.DELETED) throw new Error('삭제된 지출은 수정할 수 없습니다: ' + before.id);
 
-    var same = ['date', 'dept', 'item', 'amount', 'memo', 'author']
+    var same = ['date', 'dept', 'item', 'amount', 'memo']
       .every(function (k) { return before[k] === v[k]; });
     if (same) throw new Error('바뀐 내용이 없습니다.');
 
     var after = {
       id: before.id, date: v.date, dept: v.dept, item: v.item, amount: v.amount,
-      memo: v.memo, author: v.author, status: before.status, updatedAt: now_()
+      memo: v.memo, author: before.author, status: before.status, updatedAt: now_()  // 작성자는 처음 등록한 사람 유지
     };
     ss_().getSheetByName(SHEET.EXPENSE)
       .getRange(before.row, 1, 1, HEADERS.EXPENSE.length).setValues([toRow_(after)]);
     delete before.row;
-    appendHistory_('수정', after.id, before, after);
+    appendHistory_('수정', after.id, before, after, ctx.user);
     return after;
   });
   return { data: saved, warnings: checkOverBudget_(saved.dept, saved.item, saved.date) };
@@ -316,7 +341,7 @@ function updateExpense_(p) {
 // ===== 6단계: 삭제 (소프트 삭제) =====
 
 /** 행을 지우지 않고 상태만 '삭제'로 바꾼다 */
-function deleteExpense_(p) {
+function deleteExpense_(p, ctx) {
   var saved = withLock_(function () {
     var before = findExpense_(p.id);
     if (before.status === STATUS.DELETED) throw new Error('이미 삭제된 지출입니다: ' + before.id);
@@ -327,7 +352,7 @@ function deleteExpense_(p) {
     after.updatedAt = now_();
     ss_().getSheetByName(SHEET.EXPENSE)
       .getRange(row, 1, 1, HEADERS.EXPENSE.length).setValues([toRow_(after)]);
-    appendHistory_('삭제', after.id, before, after);
+    appendHistory_('삭제', after.id, before, after, ctx.user);
     return after;
   });
   return { data: { id: saved.id } };
@@ -355,10 +380,200 @@ function listHistory_(p) {
       action: str_(r[1]),
       id: str_(r[2]),
       before: parseJson_(r[3]),
-      after: parseJson_(r[4])
+      after: parseJson_(r[4]),
+      by: str_(r[5])
     });
   }
   return { data: out };
+}
+
+// ===== 10단계: 로그인 =====
+// 비밀번호 원문은 어디에도 저장하지 않는다. 시트에는 솔트 + SHA-256 해시만 둔다.
+
+function hashPassword_(salt, password) {
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, salt + ':' + password, Utilities.Charset.UTF_8);
+  return bytes.map(function (b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }).join('');
+}
+
+/** 길이가 같은 문자열을 끝까지 비교 (비교 시간으로 정답을 추측하지 못하게) */
+function safeEqual_(a, b) {
+  if (a.length !== b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+var PW_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'; // 헷갈리는 I O l o 0 1 제외
+
+function randomPassword_(len) {
+  var out = '';
+  while (out.length < len) {
+    var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + Utilities.getUuid());
+    for (var i = 0; i < bytes.length && out.length < len; i++) {
+      var b = bytes[i] & 0xff;
+      if (b < PW_CHARS.length * 4) out += PW_CHARS.charAt(b % PW_CHARS.length); // 치우침 없게 버림 샘플링
+    }
+  }
+  return out;
+}
+
+function newSalt_() {
+  return Utilities.getUuid().replace(/-/g, '');
+}
+
+/** 사용자 시트 (없으면 null) */
+function usersSheet_() {
+  return ss_().getSheetByName(SHEET.USERS);
+}
+
+function readUsers_() {
+  var sh = usersSheet_();
+  if (!sh) return [];
+  return sh.getDataRange().getValues().slice(1)
+    .map(function (r, i) {
+      return { row: i + 2, name: String(r[0]).trim(), salt: String(r[1]), hash: String(r[2]), status: String(r[3]) };
+    })
+    .filter(function (u) { return u.name; });
+}
+
+/**
+ * 사용자 시트가 없으면 만든다.
+ * 사용자가 한 명도 없고 SEED_USERS(배포 때만 잠시 넣는 파일, git 에 올리지 않음)가 있으면 그 해시로 채운다.
+ */
+function ensureUsersSheet_() {
+  var sh = usersSheet_();
+  if (sh && sh.getLastRow() > 1) return;
+  withLock_(function () {
+    var ss = ss_();
+    var sheet = ss.getSheetByName(SHEET.USERS);
+    if (!sheet) {
+      sheet = ss.insertSheet(SHEET.USERS);
+      sheet.getRange('A:E').setNumberFormat('@');
+      writeHeader_(sheet, HEADERS.USERS);
+    }
+    if (sheet.getLastRow() > 1) return;
+    if (typeof SEED_USERS === 'undefined' || !SEED_USERS.length) return;
+    var stamp = now_();
+    var rows = SEED_USERS.map(function (u) { return [u[0], u[1], u[2], USER_ACTIVE, stamp]; });
+    sheet.getRange(2, 1, rows.length, HEADERS.USERS.length).setValues(rows);
+  });
+}
+
+function failKey_(name) {
+  return 'fail:' + Utilities.base64EncodeWebSafe(name, Utilities.Charset.UTF_8);
+}
+
+function login_(p) {
+  var name = String(p.name || '').trim();
+  var password = String(p.password || '');
+  if (!name || !password) throw new Error('이름과 비밀번호를 입력하세요.');
+  if (name.length > 30 || password.length > 100) throw new Error('이름 또는 비밀번호가 맞지 않습니다.');
+
+  var cache = CacheService.getScriptCache();
+  var key = failKey_(name);
+  var fails = Number(cache.get(key)) || 0;
+  if (fails >= FAIL_LIMIT) throw new Error('로그인 실패가 ' + FAIL_LIMIT + '회를 넘어 잠겼습니다. 15분 뒤 다시 시도하세요.');
+
+  ensureUsersSheet_();
+  var user = readUsers_().filter(function (u) { return u.name === name; })[0];
+  var ok = !!user && user.status === USER_ACTIVE && safeEqual_(hashPassword_(user.salt, password), user.hash);
+  if (!ok) {
+    // 없는 이름도 같은 방식으로 세고 같은 문구를 준다 (어떤 이름이 있는지 알려주지 않음)
+    cache.put(key, String(fails + 1), FAIL_LOCK_SEC);
+    var left = FAIL_LIMIT - fails - 1;
+    throw new Error('이름 또는 비밀번호가 맞지 않습니다.' +
+      (left > 0 ? ' (남은 시도 ' + left + '회)' : ' 15분 동안 로그인할 수 없습니다.'));
+  }
+  cache.remove(key);
+
+  var token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+  cache.put('sess:' + token, name, SESSION_TTL_SEC);
+  var expires = Utilities.formatDate(new Date(Date.now() + SESSION_TTL_SEC * 1000), TZ, 'yyyy-MM-dd HH:mm:ss');
+  return { data: { token: token, name: name, expiresAt: expires } };
+}
+
+/** 토큰 → 사용자 이름. 토큰이 없거나 만료됐거나 사용자가 중지됐으면 null */
+function sessionUser_(token) {
+  token = String(token || '');
+  if (!/^[0-9a-f]{64}$/.test(token)) return null;
+  var name = CacheService.getScriptCache().get('sess:' + token);
+  if (!name) return null;
+  var active = readUsers_().some(function (u) { return u.name === name && u.status === USER_ACTIVE; });
+  return active ? name : null;
+}
+
+function logout_(ctx) {
+  CacheService.getScriptCache().remove('sess:' + ctx.token);
+  return { data: true };
+}
+
+// ----- 사용자 관리: 스프레드시트 메뉴 '사용자 관리' (시트 소유자만 사용) -----
+
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('사용자 관리')
+    .addItem('사용자 추가', 'menuAddUser')
+    .addItem('비밀번호 재발급', 'menuResetPassword')
+    .addItem('사용 중지 / 다시 사용', 'menuToggleUser')
+    .addToUi();
+}
+
+function promptName_(title) {
+  var ui = SpreadsheetApp.getUi();
+  var res = ui.prompt(title, '이름을 입력하세요.', ui.ButtonSet.OK_CANCEL);
+  if (res.getSelectedButton() !== ui.Button.OK) return null;
+  var name = res.getResponseText().trim();
+  if (!name || name.length > 30) { ui.alert('이름은 1~30자로 입력하세요.'); return null; }
+  return name;
+}
+
+function showPassword_(name, password) {
+  SpreadsheetApp.getUi().alert('비밀번호 발급',
+    name + ' 님의 비밀번호: ' + password + '\n\n이 창을 닫으면 다시 볼 수 없습니다. 지금 복사해 전달하세요.',
+    SpreadsheetApp.getUi().ButtonSet.OK);
+}
+
+function menuAddUser() {
+  var name = promptName_('사용자 추가');
+  if (!name) return;
+  ensureUsersSheet_();
+  var password = randomPassword_(12);
+  var added = withLock_(function () {
+    if (readUsers_().some(function (u) { return u.name === name; })) return false;
+    var salt = newSalt_();
+    usersSheet_().appendRow([safeText_(name), salt, hashPassword_(salt, password), USER_ACTIVE, now_()]);
+    return true;
+  });
+  if (!added) { SpreadsheetApp.getUi().alert('이미 있는 이름입니다: ' + name); return; }
+  showPassword_(name, password);
+}
+
+function menuResetPassword() {
+  var name = promptName_('비밀번호 재발급');
+  if (!name) return;
+  var password = randomPassword_(12);
+  var done = withLock_(function () {
+    var u = readUsers_().filter(function (x) { return x.name === name; })[0];
+    if (!u) return false;
+    var salt = newSalt_();
+    usersSheet_().getRange(u.row, 2, 1, 2).setValues([[salt, hashPassword_(salt, password)]]);
+    return true;
+  });
+  if (!done) { SpreadsheetApp.getUi().alert('없는 이름입니다: ' + name); return; }
+  CacheService.getScriptCache().remove(failKey_(name));
+  showPassword_(name, password);
+}
+
+function menuToggleUser() {
+  var name = promptName_('사용 중지 / 다시 사용');
+  if (!name) return;
+  var status = withLock_(function () {
+    var u = readUsers_().filter(function (x) { return x.name === name; })[0];
+    if (!u) return null;
+    var next = u.status === USER_ACTIVE ? USER_STOPPED : USER_ACTIVE;
+    usersSheet_().getRange(u.row, 4).setValue(next);
+    return next;
+  });
+  SpreadsheetApp.getUi().alert(status ? name + ' 님: ' + status + ' (중지하면 로그인 중인 세션도 바로 막힙니다)' : '없는 이름입니다: ' + name);
 }
 
 /** 편집기에서 실행해 보는 테스트 */

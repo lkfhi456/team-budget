@@ -5,21 +5,44 @@
   var $ = function (id) { return document.getElementById(id); };
   var state = { meta: null, list: [], editingId: null };
 
+  // ===== 세션 =====
+  // 토큰은 sessionStorage 에 둔다: 탭을 닫으면 사라진다. 서버에서도 6시간 뒤 만료된다.
+  var SESSION_KEY = 'teamBudget.session';
+  var NOTICE_KEY = 'teamBudget.notice';
+
+  function getSession() {
+    try { return JSON.parse(sessionStorage.getItem(SESSION_KEY)) || null; } catch (e) { return null; }
+  }
+  function setSession(s) { sessionStorage.setItem(SESSION_KEY, JSON.stringify(s)); }
+  function clearSession() { sessionStorage.removeItem(SESSION_KEY); }
+
+  // 세션이 끊기면 화면의 데이터를 모두 지우기 위해 새로고침하고 로그인 화면에 안내를 띄운다
+  function backToLogin(notice) {
+    clearSession();
+    if (notice) sessionStorage.setItem(NOTICE_KEY, notice);
+    location.reload();
+  }
+
   // ===== API =====
   // POST + text/plain: CORS 사전 요청(preflight)이 생기지 않아 Apps Script 가 받을 수 있다.
-  // 사용자 정의 헤더를 추가하지 말 것.
+  // 사용자 정의 헤더를 추가하지 말 것. 토큰은 본문에 넣는다.
   function api(action, payload) {
     if (!window.WEBAPP_URL) return Promise.reject(new Error('config.js 에 WEBAPP_URL 이 없습니다.'));
+    var session = getSession();
     return fetch(window.WEBAPP_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action: action, payload: payload || {} })
+      body: JSON.stringify({ action: action, token: session ? session.token : '', payload: payload || {} })
     })
       .then(function (r) {
         if (!r.ok) throw new Error('서버 응답 오류 (' + r.status + ')');
         return r.json();
       })
       .then(function (res) {
+        if (!res.ok && res.code === 'AUTH') {
+          backToLogin(res.error);
+          throw new Error(res.error);
+        }
         if (!res.ok) throw new Error(res.error || '알 수 없는 오류');
         return res;
       });
@@ -131,7 +154,6 @@
   }
 
   // ===== 등록 =====
-  var AUTHOR_KEY = 'teamBudget.author';
 
   function today() {
     var d = new Date();
@@ -144,8 +166,7 @@
       dept: $('eDept').value,
       item: $('eItem').value,
       amount: Number($('eAmount').value),
-      memo: $('eMemo').value.trim(),
-      author: $('eAuthor').value.trim()
+      memo: $('eMemo').value.trim()
     };
   }
 
@@ -156,7 +177,6 @@
     if (!v.dept) errors.push('부서를 고르세요.');
     if (!v.item) errors.push('항목을 고르세요.');
     if (!Number.isInteger(v.amount) || v.amount <= 0) errors.push('금액은 0보다 큰 정수여야 합니다.');
-    if (!v.author) errors.push('작성자를 입력하세요.');
     if (v.dept && v.item && state.meta && !state.meta.budgets.some(function (b) {
       return b.dept === v.dept && b.item === v.item;
     })) errors.push('예산에 없는 부서·항목 조합입니다.');
@@ -178,7 +198,6 @@
     $('eItem').value = x.item;
     $('eAmount').value = x.amount;
     $('eMemo').value = x.memo;
-    $('eAuthor').value = x.author;
     $('formTitle').textContent = '지출 수정 (' + id + ')';
     $('btnSave').textContent = '수정 저장';
     $('btnCancel').hidden = false;
@@ -193,7 +212,6 @@
     $('btnSave').textContent = '등록';
     $('btnCancel').hidden = true;
     $('eDate').value = today();
-    $('eAuthor').value = localStorage.getItem(AUTHOR_KEY) || '';
     clearForm();
     markEditingRow();
   }
@@ -229,24 +247,25 @@
 
   function loadHistory(id) {
     $('historyId').value = id || '';
-    $('historyBody').innerHTML = '<tr><td colspan="4" class="msg info">불러오는 중…</td></tr>';
+    $('historyBody').innerHTML = '<tr><td colspan="5" class="msg info">불러오는 중…</td></tr>';
     return api('listHistory', { id: id || '', limit: 50 })
       .then(function (res) {
         var list = res.data;
         $('historyCount').textContent = (id ? id + ' · ' : '최근 ') + list.length + '건';
         if (!list.length) {
-          $('historyBody').innerHTML = '<tr><td colspan="4" class="msg info">변경이력이 없습니다.</td></tr>';
+          $('historyBody').innerHTML = '<tr><td colspan="5" class="msg info">변경이력이 없습니다.</td></tr>';
           return;
         }
         $('historyBody').innerHTML = list.map(function (h) {
           return '<tr><td>' + esc(h.at) + '</td>' +
             '<td><span class="act act-' + esc(h.action) + '">' + esc(h.action) + '</span></td>' +
             '<td>' + esc(h.id) + '</td>' +
+            '<td>' + esc(h.by || '-') + '</td>' +
             '<td class="memo">' + describeChange(h) + '</td></tr>';
         }).join('');
       })
       .catch(function (err) {
-        $('historyBody').innerHTML = '<tr><td colspan="4" class="msg error">이력을 불러오지 못했습니다: ' + esc(err.message) + '</td></tr>';
+        $('historyBody').innerHTML = '<tr><td colspan="5" class="msg error">이력을 불러오지 못했습니다: ' + esc(err.message) + '</td></tr>';
       });
   }
 
@@ -279,7 +298,6 @@
 
     var editing = state.editingId;
     if (editing) v.id = editing;
-    else localStorage.setItem(AUTHOR_KEY, v.author);
     setBusy(true);
     showMessage('저장 중…', 'info');
     api(editing ? 'updateExpense' : 'createExpense', v)
@@ -298,7 +316,68 @@
       });
   }
 
+  // ===== 로그인 =====
+  function showLogin(message, kind) {
+    $('appView').hidden = true;
+    $('userBox').hidden = true;
+    $('loginView').hidden = false;
+    var el = $('loginMessage');
+    el.hidden = !message;
+    el.textContent = message || '';
+    el.className = 'msg ' + (kind || 'error');
+    $('lName').focus();
+  }
+
+  function login(e) {
+    e.preventDefault();
+    var name = $('lName').value.trim();
+    var password = $('lPassword').value;
+    if (!name || !password) { showLogin('이름과 비밀번호를 입력하세요.'); return; }
+    $('btnLogin').disabled = true;
+    $('loginMessage').hidden = true;
+    api('login', { name: name, password: password })
+      .then(function (res) {
+        $('lPassword').value = '';
+        setSession({ token: res.data.token, name: res.data.name });
+        startApp();
+      })
+      .catch(function (err) {
+        $('lPassword').value = '';
+        showLogin(err.message);
+      })
+      .then(function () { $('btnLogin').disabled = false; });
+  }
+
+  function logout() {
+    api('logout').catch(function () {}).then(function () { backToLogin('로그아웃했습니다.'); });
+  }
+
+  function startApp() {
+    var session = getSession();
+    $('loginView').hidden = true;
+    $('appView').hidden = false;
+    $('userBox').hidden = false;
+    $('userName').textContent = session.name;
+    setBusy(true);
+    api('getMeta')
+      .then(function (res) {
+        state.meta = res.data;
+        fillSelect($('fDept'), res.data.depts);
+        fillSelect($('fItem'), res.data.items);
+        fillSelect($('eDept'), res.data.depts);
+        fillSelect($('eItem'), res.data.items);
+        return refresh();
+      })
+      .catch(function (err) {
+        setBusy(false);
+        showMessage('초기 정보를 불러오지 못했습니다: ' + err.message, 'error');
+      });
+  }
+
   function init() {
+    localStorage.removeItem('teamBudget.author'); // 로그인 전 버전이 남긴 값 정리
+    $('loginForm').addEventListener('submit', login);
+    $('btnLogout').addEventListener('click', logout);
     $('filterForm').addEventListener('submit', function (e) { e.preventDefault(); refresh(); });
     $('expenseForm').addEventListener('submit', save);
     $('btnCancel').addEventListener('click', function () { endEdit(); showMessage(''); });
@@ -320,26 +399,15 @@
       if (deleteId) remove(deleteId);
     });
     $('eDate').value = today();
-    $('eAuthor').value = localStorage.getItem(AUTHOR_KEY) || '';
     $('btnReset').addEventListener('click', function () {
       $('filterForm').reset();
       refresh();
     });
 
-    setBusy(true);
-    api('getMeta')
-      .then(function (res) {
-        state.meta = res.data;
-        fillSelect($('fDept'), res.data.depts);
-        fillSelect($('fItem'), res.data.items);
-        fillSelect($('eDept'), res.data.depts);
-        fillSelect($('eItem'), res.data.items);
-        return refresh();
-      })
-      .catch(function (err) {
-        setBusy(false);
-        showMessage('초기 정보를 불러오지 못했습니다: ' + err.message, 'error');
-      });
+    var notice = sessionStorage.getItem(NOTICE_KEY);
+    sessionStorage.removeItem(NOTICE_KEY);
+    if (getSession()) startApp();   // 토큰이 만료됐으면 첫 요청에서 AUTH 로 로그인 화면으로 돌아온다
+    else showLogin(notice, notice === '로그아웃했습니다.' ? 'info' : 'error');
   }
 
   document.addEventListener('DOMContentLoaded', init);

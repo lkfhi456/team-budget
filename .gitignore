@@ -4,3 +4,5 @@ node_modules/
 .env
 *.local.*
 .clasp.json
+# 배포 때 잠시 쓰는 사용자 해시 (git 에 올리지 않음)
+apps-script/Seed.gs
